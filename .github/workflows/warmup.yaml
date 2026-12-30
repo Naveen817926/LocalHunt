@@ -1,0 +1,89 @@
+name: Keep Render API Warm
+
+on:
+  schedule:
+    - cron: "*/5 * * * *" # Run every 5 minutes
+  workflow_dispatch: # Allow manual run
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Ping Render API
+        id: ping
+        run: |
+          echo "🔄 Starting Render API warm-up..."
+          URL="https://localhunt.onrender.com/ping"
+          MAX_ATTEMPTS=3
+          RESPONSE="000"
+          
+          echo "Requesting: $URL"
+          echo "----------------------------------------"
+
+          # Retry request to handle cold starts/transient network failures
+          for ATTEMPT in $(seq 1 $MAX_ATTEMPTS); do
+            echo "Attempt $ATTEMPT/$MAX_ATTEMPTS"
+            : > curl_output.txt
+
+            RESPONSE=$(curl -sS -w "%{http_code}" -o curl_output.txt \
+              --connect-timeout 10 \
+              --max-time 30 \
+              -A "RenderWarmUpBot/1.0 (GitHub Actions)" \
+              "$URL" || echo "000")
+
+            if [ "$RESPONSE" = "200" ]; then
+              break
+            fi
+
+            if [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+              echo "⏳ Request failed (HTTP $RESPONSE). Retrying in 10 seconds..."
+              sleep 10
+            fi
+          done
+
+          echo "----------------------------------------"
+          echo "📡 HTTP Response Code: $RESPONSE"
+          echo "📦 Response Body:"
+          if [ -s curl_output.txt ]; then
+            cat curl_output.txt
+          else
+            echo "(No response body received)"
+          fi
+          echo ""
+          echo "----------------------------------------"
+
+          # Check if the response is not 200 OK
+          if [ "$RESPONSE" != "200" ]; then
+            echo "❌ Ping failed with HTTP $RESPONSE"
+            echo "fail=true" >> $GITHUB_OUTPUT
+          else
+            echo "✅ API is awake and responding (HTTP $RESPONSE)"
+            echo "fail=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Send failure email
+        if: steps.ping.outputs.fail == 'true'
+        continue-on-error: true
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          username: ${{ secrets.EMAIL_USERNAME }}
+          password: ${{ secrets.EMAIL_PASSWORD }}
+          subject: "🚨 Render API Warmup Failed"
+          to: webjaichey@gmail.com
+          from: "GitHub Actions <${{ secrets.EMAIL_USERNAME }}>"
+          body: |
+            ❗ The Render API warmup job failed!
+
+            📅 Timestamp: ${{ github.event.repository.updated_at }}
+            🧰 Workflow: ${{ github.workflow }}
+            ⚙️ Job: ${{ github.job }}
+            📦 Repo: ${{ github.repository }}
+
+            ----------------------------------------
+            The ping request did not return HTTP 200.
+            Check Render service logs or visit:
+            https://localhunt.onrender.com/ping
